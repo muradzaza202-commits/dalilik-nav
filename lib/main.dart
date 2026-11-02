@@ -99,8 +99,11 @@ class RouteOption {
 }
 
 // مفتاح Mapbox العام (يبدأ بـ pk.). إن كان فارغاً يعمل التطبيق بخادم OSRM كالسابق.
-const String kMapboxToken =
-    String.fromEnvironment('MAPBOX_TOKEN', defaultValue: '');
+const String kMapboxToken = String.fromEnvironment(
+  'MAPBOX_TOKEN',
+  defaultValue:
+      'pk.eyJ1Ijoic2FkZGFtODEiLCJhIjoiY212Z2oyZjFuMDIwdzJ4czhxeHR2MHlobCJ9.C_DJGo_u8zYu1ENbiUQ3jA',
+);
 
 Future<String?> reverseArea(LatLng p) async {
   try {
@@ -1217,6 +1220,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         await _tts.setSpeechRate(0.45);
         await _tts.setVolume(1.0);
         await _tts.setPitch(1.0);
+        await _applySavedVoice();
         _ttsReady = true;
       } else {
         _msg('الصوت العربي غير متوفر في هاتفك. فعّل بيانات اللغة العربية في إعدادات تحويل النص إلى كلام.');
@@ -1268,6 +1272,145 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         _speak('بعد ${_spokenDistance(_distToNext)} ${step.instruction}');
       }
     }
+  }
+
+  Future<void> _applySavedVoice() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final name = prefs.getString('dalilik_voice_name');
+      final locale = prefs.getString('dalilik_voice_locale');
+      final rate = prefs.getDouble('dalilik_voice_rate');
+      if (name != null && locale != null) {
+        await _tts.setVoice({'name': name, 'locale': locale});
+      }
+      if (rate != null) await _tts.setSpeechRate(rate);
+    } catch (_) {}
+  }
+
+  Future<void> _openVoiceSettings() async {
+    await _initTts();
+    final voices = <Map<String, String>>[];
+    try {
+      final raw = await _tts.getVoices;
+      if (raw is List) {
+        for (final v in raw) {
+          if (v is! Map) continue;
+          final name = (v['name'] ?? '').toString();
+          final locale = (v['locale'] ?? '').toString();
+          if (name.isEmpty) continue;
+          final isArabic = locale.toLowerCase().startsWith('ar') ||
+              name.toLowerCase().startsWith('ar');
+          if (!isArabic) continue;
+          voices.add({'name': name, 'locale': locale});
+        }
+      }
+    } catch (_) {}
+    voices.sort((a, b) => a['name']!.compareTo(b['name']!));
+    final prefs = await SharedPreferences.getInstance();
+    String? selectedName = prefs.getString('dalilik_voice_name');
+    var rate = prefs.getDouble('dalilik_voice_rate') ?? 0.45;
+    if (!mounted) return;
+    const labels = ['بطيء', 'عادي', 'سريع'];
+    const rates = [0.35, 0.45, 0.55];
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('إعدادات الصوت'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('سرعة النطق'),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (var i = 0; i < 3; i++)
+                      ChoiceChip(
+                        label: Text(labels[i]),
+                        selected: (rate - rates[i]).abs() < 0.01,
+                        onSelected: (_) async {
+                          setLocal(() => rate = rates[i]);
+                          try {
+                            await _tts.setSpeechRate(rates[i]);
+                            await prefs.setDouble(
+                                'dalilik_voice_rate', rates[i]);
+                          } catch (_) {}
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text('الصوت (اضغط على صوت لتجربته واعتماده)'),
+                const SizedBox(height: 6),
+                if (voices.isEmpty)
+                  const Text(
+                    'لا توجد أصوات عربية ظاهرة. ثبّت بيانات الصوت العربي من إعدادات الهاتف (تحويل النص إلى كلام).',
+                  )
+                else
+                  SizedBox(
+                    height: 240,
+                    child: ListView(
+                      children: [
+                        for (final v in voices)
+                          ListTile(
+                            dense: true,
+                            title: Text(
+                              v['name']!,
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                            subtitle: Text(v['locale']!),
+                            trailing: selectedName == v['name']
+                                ? const Icon(Icons.check)
+                                : null,
+                            onTap: () async {
+                              setLocal(() => selectedName = v['name']);
+                              try {
+                                await _tts.setVoice({
+                                  'name': v['name']!,
+                                  'locale': v['locale']!,
+                                });
+                                await prefs.setString(
+                                    'dalilik_voice_name', v['name']!);
+                                await prefs.setString(
+                                    'dalilik_voice_locale', v['locale']!);
+                                await _tts.stop();
+                                await _tts.speak(
+                                    'بعد مئتي متر، انعطف يمينا إلى شارع الجمهورية');
+                              } catch (_) {}
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                try {
+                  await _tts.stop();
+                  await _tts.speak(
+                      'بعد خمسمئة متر، ادخل الدوار واخرج من المخرج الثاني');
+                } catch (_) {}
+              },
+              child: const Text('تجربة'),
+            ),
+            TextButton(
+              onPressed: () {
+                _tts.stop();
+                Navigator.pop(ctx);
+              },
+              child: const Text('تم'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _toggleVoice() {
@@ -2193,6 +2336,9 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
           allPoints.map((pt) => '${pt.longitude},${pt.latitude}').join(';');
       var options = await _requestMapbox(allPoints);
       if (options.isEmpty) {
+      if (kMapboxToken.isNotEmpty && !_navigating) {
+        _msg('تعذّر Mapbox حالياً، حُسب المسار بالطريقة العادية (بدون حركة المرور).');
+      }
       final uri = Uri.https(
         'router.project-osrm.org',
         '/route/v1/driving/$coordPath',
@@ -2724,6 +2870,13 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       appBar: AppBar(
         title: const Text('دليلك'),
         centerTitle: true,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.record_voice_over),
+            tooltip: 'إعدادات الصوت',
+            onPressed: _openVoiceSettings,
+          ),
+        ],
       ),
       body: Stack(
         children: [
