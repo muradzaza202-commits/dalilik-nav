@@ -9,8 +9,15 @@ import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'traffic_service.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Supabase.initialize(
+    url: 'https://glcknlfjoogkkkrtdila.supabase.co',
+    publishableKey: 'sb_publishable_hTX2PsnDVs4UbVoSD-d71A_lxgDWSw_',
+  );
   runApp(const DalilikApp());
 }
 
@@ -227,13 +234,16 @@ class Poi {
   final String name;
   final LatLng point;
   final String key;
-
-  const Poi({required this.name, required this.point, required this.key});
+  final Map<String, dynamic> tags;
+  const Poi({required this.name, required this.point, required this.key, this.tags = const {}});
 }
 
 const List<PoiCategory> kPoiCategories = [
   PoiCategory('fuel', 'وقود', Icons.local_gas_station, Color(0xFFE65100),
       ['["amenity"="fuel"]']),
+  PoiCategory('charging', 'شحن كهربائي', Icons.ev_station, Color(0xFF00897B), ['["amenity"="charging_station"]']),
+  PoiCategory('repair', 'صيانة وإطارات', Icons.car_repair, Color(0xFF6D4C41), ['["shop"~"^(car_repair|tyres|car_parts)\$"]']),
+  PoiCategory('carwash', 'غسيل سيارات', Icons.local_car_wash, Color(0xFF0277BD), ['["amenity"="car_wash"]']),
   PoiCategory('food', 'مطاعم', Icons.restaurant, Color(0xFFC62828),
       ['["amenity"~"^(restaurant|fast_food|cafe)\$"]']),
   PoiCategory('hotel', 'فنادق', Icons.hotel, Color(0xFF6A1B9A),
@@ -311,8 +321,8 @@ Future<List<dynamic>> overpassElements(String query) async {
 class RawPlace {
   final String name;
   final LatLng point;
-
-  const RawPlace(this.name, this.point);
+  final Map<String, dynamic> tags;
+  const RawPlace(this.name, this.point, [this.tags = const {}]);
 }
 
 List<RawPlace> parseOverpassPlaces(List<dynamic> elements, PoiCategory cat) {
@@ -329,13 +339,16 @@ List<RawPlace> parseOverpassPlaces(List<dynamic> elements, PoiCategory cat) {
     if (lat == null || lon == null) continue;
     final tags = (m['tags'] as Map<String, dynamic>?) ?? {};
     final rawName = (tags['name:ar'] ?? tags['name'] ?? '').toString();
-    out.add(RawPlace(rawName.isNotEmpty ? rawName : cat.label, LatLng(lat, lon)));
+    out.add(RawPlace(rawName.isNotEmpty ? rawName : cat.label, LatLng(lat, lon), Map<String, dynamic>.from(tags)));
   }
   return out;
 }
 
 const Map<String, List<String>> kNominatimTerms = {
   'fuel': ['fuel'],
+  'charging': ['charging station'],
+  'repair': ['car repair', 'tyre shop'],
+  'carwash': ['car wash'],
   'food': ['restaurant', 'cafe'],
   'hotel': ['hotel'],
   'parking': ['parking'],
@@ -473,6 +486,29 @@ class RoadReport {
       createdMs: ts.toInt(),
     );
   }
+}
+
+String _fuelDetails(Map<String, dynamic> tags) {
+  const names = <String, String>{
+    'fuel:octane_80': 'بنزين أوكتان 80', 'fuel:octane_90': 'بنزين أوكتان 90',
+    'fuel:octane_91': 'بنزين أوكتان 91', 'fuel:octane_92': 'بنزين أوكتان 92',
+    'fuel:octane_95': 'بنزين أوكتان 95', 'fuel:octane_98': 'بنزين أوكتان 98',
+    'fuel:diesel': 'ديزل / زيت الغاز', 'fuel:kerosene': 'نفط أبيض / كاز',
+    'fuel:lpg': 'غاز سيارات LPG', 'fuel:cng': 'غاز CNG',
+  };
+  final available = names.entries.where((e) => tags[e.key]?.toString() == 'yes').map((e) => e.value).toList();
+  if (available.isEmpty) return 'أنواع الوقود والأسعار والتوفر غير محددة في بيانات المحطة؛ يرجى التأكد قبل التوجه.';
+  return 'أنواع الوقود المسجلة: ${available.join('، ')}. الأسعار والتوفر الحالي غير مؤكدين.';
+}
+
+String _chargingDetails(Map<String, dynamic> tags) {
+  final sockets = tags.entries.where((e) => e.key.startsWith('socket:') && e.value?.toString() == 'yes').map((e) => e.key.replaceFirst('socket:', '').toUpperCase()).toList();
+  final outputs = tags.entries.where((e) => e.key.startsWith('socket:') && e.key.endsWith(':output')).map((e) => e.value.toString()).toList();
+  if (sockets.isEmpty && outputs.isEmpty) return 'نوع القابس وقدرة الشحن والتوفر الحالي غير محددة في البيانات.';
+  final parts = <String>[];
+  if (sockets.isNotEmpty) parts.add('المقابس: ${sockets.join('، ')}');
+  if (outputs.isNotEmpty) parts.add('قدرة الشحن المسجلة: ${outputs.join('، ')}');
+  return '${parts.join(' • ')}. تحقق من توافق سيارتك قبل الذهاب.';
 }
 
 class _StopItem {
@@ -941,6 +977,12 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   bool _hasHeading = false;
 
   final FlutterTts _tts = FlutterTts();
+  final CrowdsourcedTrafficService _trafficService = CrowdsourcedTrafficService();
+  bool _trafficSharingEnabled = false;
+  bool _trafficSubmitting = false;
+  DateTime? _lastTrafficSubmission;
+  Timer? _trafficRefreshTimer;
+  List<TrafficObservation> _liveTraffic = [];
   bool _ttsReady = false;
   bool _voiceOn = true;
   int _spokenStep = -1;
@@ -959,6 +1001,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _loadHistory();
     _loadReports();
+    _loadTrafficPreference();
     _initializeApp();
   }
 
@@ -983,6 +1026,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _positionSub?.cancel();
+    _trafficRefreshTimer?.cancel();
     _tts.stop();
     _searchController.dispose();
     _searchFocus.dispose();
@@ -1144,6 +1188,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   }
 
   void _resetRoute() {
+    _trafficRefreshTimer?.cancel();
+    _liveTraffic = [];
     _routePoints = [];
     _distanceMeters = null;
     _durationSeconds = null;
@@ -1180,6 +1226,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       _applyOption(_options[i]);
     });
     _loadRouteAreas();
+    _startTrafficRefresh();
   }
 
   String _optionLabel(int i, int fastest) {
@@ -1219,6 +1266,158 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     if (d <= 150) return 2;
     if (d <= 500) return 1;
     return 0;
+  }
+
+  Future<void> _loadTrafficPreference() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (mounted) {
+        setState(() {
+          _trafficSharingEnabled =
+              prefs.getBool('dalilik_traffic_sharing') ?? false;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openTrafficSettings() async {
+    var enabled = _trafficSharingEnabled;
+    final selected = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('مشاركة بيانات حركة المرور'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'عند تفعيل المشاركة، يرسل دليلك أثناء الملاحة سرعة الهاتف واتجاهه ومقطع الطريق المطابق. لا نخزّن مسار رحلتك الخام، وتُستخدم مساهمات عدة هواتف لإظهار حالة الطريق.',
+              ),
+              const SizedBox(height: 12),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: enabled,
+                onChanged: (value) =>
+                    setDialogState(() => enabled = value),
+                title: const Text('ساهم في كشف الازدحام'),
+                subtitle: const Text('يمكنك إيقاف المشاركة في أي وقت.'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, enabled),
+              child: const Text('حفظ'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (selected == null) return;
+
+    if (selected) {
+      final ready = await _trafficService.ensureAnonymousSession();
+      if (!ready) {
+        _msg(
+          'تعذّر تفعيل المشاركة المجهولة حالياً. ستبقى الملاحة متاحة دون إرسال بيانات المرور.',
+        );
+        return;
+      }
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('dalilik_traffic_sharing', selected);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _trafficSharingEnabled = selected);
+    if (!selected) {
+      _lastTrafficSubmission = null;
+    }
+    if (_navigating) _startTrafficRefresh();
+    _msg(selected
+        ? 'تم تفعيل المساهمة المجهولة أثناء الملاحة. ستظهر لك بيانات المرور المتاحة أيضاً.'
+        : 'تم إيقاف إرسال بيانات هذا الهاتف. ستبقى مشاهدة بيانات المرور المتاحة مفعّلة.');
+  }
+
+  void _startTrafficRefresh() {
+    _trafficRefreshTimer?.cancel();
+    // حدّث المرور في معاينة المسار أيضاً، وليس أثناء الملاحة فقط.
+    if (!_navigating && _routePoints.length < 2) return;
+    _refreshLiveTraffic();
+    _trafficRefreshTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) {
+        if (_navigating || _routePoints.length > 1) {
+          _refreshLiveTraffic();
+        } else {
+          _trafficRefreshTimer?.cancel();
+        }
+      },
+    );
+  }
+
+  Future<void> _refreshLiveTraffic() async {
+    if (!_navigating && _routePoints.length < 2) return;
+    try {
+      final bounds = _controller.camera.visibleBounds;
+      final traffic = await _trafficService.fetchLiveTraffic(
+        south: bounds.south,
+        west: bounds.west,
+        north: bounds.north,
+        east: bounds.east,
+      );
+      if (mounted && (_navigating || _routePoints.length > 1)) {
+        setState(() => _liveTraffic = traffic);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _submitTrafficPosition(Position position) async {
+    if (!_trafficSharingEnabled ||
+        !_navigating ||
+        _trafficSubmitting ||
+        position.accuracy > 25) {
+      return;
+    }
+    final now = DateTime.now();
+    final last = _lastTrafficSubmission;
+    if (last != null && now.difference(last).inSeconds < 20) return;
+
+    final heading = position.speed >= 1.0 &&
+            position.heading.isFinite &&
+            position.heading >= 0 &&
+            position.heading <= 360
+        ? position.heading
+        : (_hasHeading ? _heading : -1);
+    if (heading < 0) return;
+
+    _lastTrafficSubmission = now;
+    _trafficSubmitting = true;
+    try {
+      await _trafficService.submitPosition(position, heading.toDouble());
+    } catch (_) {
+      // A failed contribution must never interrupt navigation.
+    } finally {
+      _trafficSubmitting = false;
+    }
+  }
+
+  Color _trafficColor(String flow) {
+    switch (flow) {
+      case 'stopped':
+        return const Color(0xFF8E0000);
+      case 'very_slow':
+        return const Color(0xFFE53935);
+      case 'slow':
+        return const Color(0xFFFFA000);
+      default:
+        return const Color(0xFF2E7D32);
+    }
   }
 
   Future<void> _initTts() async {
@@ -1942,7 +2141,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         b.east,
       );
       final list = raw
-          .map((r) => Poi(name: r.name, point: r.point, key: key))
+          .map((r) => Poi(name: r.name, point: r.point, key: key, tags: r.tags))
           .toList();
       if (!mounted) return;
       setState(() => _pois = list);
@@ -1985,6 +2184,11 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                 Padding(
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(cat.label),
+                ),
+              if (p.key == 'fuel' || p.key == 'charging')
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(p.key == 'fuel' ? _fuelDetails(p.tags) : _chargingDetails(p.tags)),
                 ),
               const SizedBox(height: 12),
               SizedBox(
@@ -2409,6 +2613,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
             padding: const EdgeInsets.fromLTRB(40, 200, 40, 120),
           ),
         );
+        // حدّث بيانات المرور طوال فترة معاينة المسار أيضاً.
+        _startTrafficRefresh();
       }
     } catch (_) {
       _msg('تعذّر حساب المسار. تأكد من الاتصال بالإنترنت وحاول مرة أخرى.');
@@ -2461,15 +2667,25 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       _controller.move(_myLocation!, 17);
     }
 
+    // عرض بيانات المرور المتاحة لكل السائقين؛ إرسال بيانات هذا الهاتف
+    // يبقى اختيارياً ولا يتطلبه مجرد مشاهدة الازدحام.
+    _startTrafficRefresh();
+    if (_trafficSharingEnabled) {
+      final ready = await _trafficService.ensureAnonymousSession();
+      if (!ready) {
+        _msg('تعذّر تفعيل المساهمة من هذا الهاتف. ستستمر الملاحة ومشاهدة بيانات المرور المتاحة.');
+      }
+    }
+
     await _initTts();
     if (!mounted || !_navigating) return;
     _announceStart();
 
     await _positionSub?.cancel();
     _positionSub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
+      locationSettings: LocationSettings(
         accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 5,
+        distanceFilter: _trafficSharingEnabled ? 0 : 5,
       ),
     ).listen(
       (position) {
@@ -2497,6 +2713,9 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
             _heading = (_heading + diff * 0.4 + 360) % 360;
           }
         }
+        if (_trafficSharingEnabled) {
+          _submitTrafficPosition(position);
+        }
         final zoom = _controller.camera.zoom;
         final z = zoom < 16 ? 17.0 : zoom;
         final scale = 1 << z.round();
@@ -2518,6 +2737,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   void _stopNavigation() {
     _positionSub?.cancel();
     _positionSub = null;
+    _trafficRefreshTimer?.cancel();
     _tts.stop();
     if (!mounted) return;
     setState(() {
@@ -2531,6 +2751,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     });
     _controller.rotate(0);
     _saveState();
+    // أبقِ بيانات المرور محدثة على المسار المعروض بعد إيقاف الملاحة.
+    _startTrafficRefresh();
   }
 
   bool get _showHistory =>
@@ -2894,6 +3116,14 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         centerTitle: true,
         actions: [
           IconButton(
+            icon: Icon(
+              Icons.traffic,
+              color: _trafficSharingEnabled ? const Color(0xFF2E7D32) : null,
+            ),
+            tooltip: 'مشاركة بيانات الازدحام',
+            onPressed: _openTrafficSettings,
+          ),
+          IconButton(
             icon: const Icon(Icons.record_voice_over),
             tooltip: 'إعدادات الصوت',
             onPressed: _openVoiceSettings,
@@ -2958,6 +3188,37 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
+                  ],
+                ),
+              if (_liveTraffic.isNotEmpty)
+                MarkerLayer(
+                  rotate: true,
+                  markers: [
+                    for (final traffic in _liveTraffic)
+                      Marker(
+                        point: LatLng(traffic.centerLat, traffic.centerLon),
+                        width: 40,
+                        height: 30,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: _trafficColor(traffic.observedFlow),
+                            borderRadius: BorderRadius.circular(7),
+                            border: Border.all(color: Colors.white, width: 1.5),
+                            boxShadow: const [
+                              BoxShadow(blurRadius: 3, color: Colors.black38),
+                            ],
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            '${traffic.averageSpeedKmh.round()}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               if (_reports.isNotEmpty)

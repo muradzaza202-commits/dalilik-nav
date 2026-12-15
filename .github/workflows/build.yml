@@ -2,7 +2,7 @@ name: Build Dalilik APK
 
 on:
   push:
-    branches: [main, development/iraq-navigation]
+    branches: [main, development/iraq-navigation, development/crowdsourced-traffic-v2]
   pull_request:
     branches: [development/iraq-navigation]
   workflow_dispatch:
