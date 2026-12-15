@@ -29,6 +29,12 @@ jobs:
       - name: Flutter version
         run: flutter --version
 
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Analyze Dart and Flutter code
+        run: flutter analyze --no-pub
+
       - name: Generate Android platform folder
         run: |
           cp pubspec.yaml /tmp/pubspec.yaml
@@ -40,12 +46,6 @@ jobs:
           sed -i 's/android:label="[^"]*"/android:label="دليلك"/' android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\n    <application#' android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<queries>\n        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE"/>\n        </intent>\n    </queries>\n    <application#' android/app/src/main/AndroidManifest.xml
-
-      - name: Get packages
-        run: flutter pub get
-
-      - name: Analyze Dart and Flutter code
-        run: flutter analyze --no-pub
 
       - name: Build APK
         run: flutter build apk --release
