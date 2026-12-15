@@ -1296,27 +1296,35 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     _startTrafficRefresh();
   }
 
-  void _selectNavigationOption(int i) {
-    if (!_navigating || i == _selected || i < 0 || i >= _options.length) {
+  Future<void> _selectNavigationOption(int i) async {
+    if (!_navigating ||
+        _routing ||
+        i == _selected ||
+        i < 0 ||
+        i >= _options.length) {
       return;
     }
+
+    // Recalculate alternatives from the vehicle's current GPS position.
+    // The previously previewed alternatives start at the trip origin and
+    // must never be applied directly halfway through a journey.
+    final previousRoute = _routePoints;
+    await _computeRoute(silent: true, preferredOptionIndex: i);
+    if (!mounted) return;
+    if (identical(previousRoute, _routePoints) || _steps.isEmpty) {
+      _msg('تعذّر تحديث المسار البديل من موقعك الحالي. بقي المسار السابق فعالاً.');
+      return;
+    }
+
     final here = _myLocation;
-    setState(() {
-      _selected = i;
-      _applyOption(_options[i]);
-      _nextStep = _steps.length > 1 ? 1 : 0;
-      if (here != null) _updateProgress(here);
-      _spokenStep = _nextStep;
-      _spokenStage = _stageFor(_distToNext);
-      _offRouteCount = 0;
-    });
     if (here != null) {
       final camera = _controller.camera;
       _controller.moveAndRotate(here, camera.zoom, camera.rotation);
     }
-    _loadRouteAreas();
-    _speak(_steps.isEmpty ? 'تم تغيير المسار' :
-        'تم تغيير المسار. ' + _steps[_nextStep].instruction);
+    _offRouteCount = 0;
+    _speak(_steps.isEmpty
+        ? 'تم تحديث المسار'
+        : 'تم تحديث المسار. ${_steps[_nextStep].instruction}');
   }
   bool _hasNearbyCrowdObservation(RouteOption option) {
     if (option.points.length < 2 || _liveTraffic.isEmpty) return false;
@@ -3104,7 +3112,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     return out;
   }
 
-  Future<void> _computeRoute({bool silent = false}) async {
+  Future<void> _computeRoute({bool silent = false, int preferredOptionIndex = 0}) async {
     if (_destination == null || _routing) return;
 
     if (_myLocation == null) {
@@ -3174,10 +3182,20 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         return a.distance.compareTo(b.distance);
       });
 
+      final selectedIndex =
+          preferredOptionIndex.clamp(0, options.length - 1).toInt();
       setState(() {
         _options = options;
-        _selected = 0;
-        _applyOption(options[0]);
+        _selected = selectedIndex;
+        _applyOption(options[selectedIndex]);
+        if (_navigating) {
+          _nextStep = _steps.length > 1 ? 1 : 0;
+          final here = _myLocation;
+          if (here != null) _updateProgress(here);
+          _spokenStep = _nextStep;
+          _spokenStage = _stageFor(_distToNext);
+          _offRouteCount = 0;
+        }
       });
       if (!_navigating) _loadRouteAreas();
 
@@ -3704,7 +3722,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                               style: const TextStyle(fontSize: 11),
                             ),
                             selected: i == _selected,
-                            onSelected: (_) => _selectNavigationOption(i),
+                            onSelected: _routing ? null : (_) => _selectNavigationOption(i),
                           ),
                       ],
                     ),
