@@ -1226,6 +1226,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       _applyOption(_options[i]);
     });
     _loadRouteAreas();
+    _startTrafficRefresh();
   }
 
   String _optionLabel(int i, int fastest) {
