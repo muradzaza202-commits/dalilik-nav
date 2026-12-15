@@ -1296,6 +1296,28 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     _startTrafficRefresh();
   }
 
+  void _selectNavigationOption(int i) {
+    if (!_navigating || i == _selected || i < 0 || i >= _options.length) {
+      return;
+    }
+    final here = _myLocation;
+    setState(() {
+      _selected = i;
+      _applyOption(_options[i]);
+      _nextStep = _steps.length > 1 ? 1 : 0;
+      if (here != null) _updateProgress(here);
+      _spokenStep = _nextStep;
+      _spokenStage = _stageFor(_distToNext);
+      _offRouteCount = 0;
+    });
+    if (here != null) {
+      final camera = _controller.camera;
+      _controller.moveAndRotate(here, camera.zoom, camera.rotation);
+    }
+    _loadRouteAreas();
+    _speak(_steps.isEmpty ? 'تم تغيير المسار' :
+        'تم تغيير المسار. ' + _steps[_nextStep].instruction);
+  }
   bool _hasNearbyCrowdObservation(RouteOption option) {
     if (option.points.length < 2 || _liveTraffic.isEmpty) return false;
     const distance = Distance();
@@ -1347,6 +1369,14 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     return false;
   }
 
+  int _fastestOptionIndex() {
+    if (_options.isEmpty) return 0;
+    var fastest = 0;
+    for (var i = 1; i < _options.length; i++) {
+      if (_options[i].duration < _options[fastest].duration) fastest = i;
+    }
+    return fastest;
+  }
   String _optionLabel(int i, int fastest) {
     final o = _options[i];
     final prefix = i == fastest ? 'الأسرع • ' : '';
@@ -3658,6 +3688,27 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                     maxLines: 1,
                   ),
                 ),
+                if (_options.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Wrap(
+                      spacing: 5,
+                      runSpacing: 4,
+                      children: [
+                        for (var i = 0; i < _options.length; i++)
+                          ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            label: Text(
+                              _optionLabel(i, _fastestOptionIndex()),
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            selected: i == _selected,
+                            onSelected: (_) => _selectNavigationOption(i),
+                          ),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),
