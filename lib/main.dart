@@ -1449,7 +1449,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         _msg('دقة موقعك الحالي ضعيفة (${position.accuracy.round()} متر). تحرك إلى مكان مفتوح ثم حاول مجدداً.');
         return;
       }
-      final useCar = _navigating || ((_speedKmh ?? 0) > 8);
+      final useCar = _navigating ||
+          (position.speed.isFinite && position.speed * 3.6 > 8);
       final prefix = useCar ? '/routed-car/route/v1/driving/' : '/routed-foot/route/v1/driving/';
       final coordinates = '${here.longitude},${here.latitude};${parked.longitude},${parked.latitude}';
       final uri = Uri.https(
@@ -2461,9 +2462,9 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       final here = LatLng(position.latitude, position.longitude);
       if (!mounted) return;
       setState(() => _myLocation = here);
-      if (_destination == null) {
-        _controller.move(here, 16);
-      }
+      // Recenter without changing the user's zoom or map bearing.
+      final camera = _controller.camera;
+      _controller.moveAndRotate(here, camera.zoom, camera.rotation);
     } catch (_) {
       _msg('تعذّر تحديد موقعك. تأكد من تفعيل GPS وحاول مرة أخرى.');
     } finally {
