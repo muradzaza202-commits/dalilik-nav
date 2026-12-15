@@ -44,6 +44,9 @@ jobs:
       - name: Get packages
         run: flutter pub get
 
+      - name: Analyze Dart and Flutter code
+        run: flutter analyze --no-pub
+
       - name: Build APK
         run: flutter build apk --release
 
