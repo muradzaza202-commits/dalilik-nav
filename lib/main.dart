@@ -234,13 +234,16 @@ class Poi {
   final String name;
   final LatLng point;
   final String key;
-
-  const Poi({required this.name, required this.point, required this.key});
+  final Map<String, dynamic> tags;
+  const Poi({required this.name, required this.point, required this.key, this.tags = const {}});
 }
 
 const List<PoiCategory> kPoiCategories = [
   PoiCategory('fuel', 'وقود', Icons.local_gas_station, Color(0xFFE65100),
       ['["amenity"="fuel"]']),
+  PoiCategory('charging', 'شحن كهربائي', Icons.ev_station, Color(0xFF00897B), ['["amenity"="charging_station"]']),
+  PoiCategory('repair', 'صيانة وإطارات', Icons.car_repair, Color(0xFF6D4C41), ['["shop"~"^(car_repair|tyres|car_parts)$"]']),
+  PoiCategory('carwash', 'غسيل سيارات', Icons.local_car_wash, Color(0xFF0277BD), ['["amenity"="car_wash"]']),
   PoiCategory('food', 'مطاعم', Icons.restaurant, Color(0xFFC62828),
       ['["amenity"~"^(restaurant|fast_food|cafe)\$"]']),
   PoiCategory('hotel', 'فنادق', Icons.hotel, Color(0xFF6A1B9A),
@@ -318,8 +321,8 @@ Future<List<dynamic>> overpassElements(String query) async {
 class RawPlace {
   final String name;
   final LatLng point;
-
-  const RawPlace(this.name, this.point);
+  final Map<String, dynamic> tags;
+  const RawPlace(this.name, this.point, [this.tags = const {}]);
 }
 
 List<RawPlace> parseOverpassPlaces(List<dynamic> elements, PoiCategory cat) {
@@ -336,13 +339,16 @@ List<RawPlace> parseOverpassPlaces(List<dynamic> elements, PoiCategory cat) {
     if (lat == null || lon == null) continue;
     final tags = (m['tags'] as Map<String, dynamic>?) ?? {};
     final rawName = (tags['name:ar'] ?? tags['name'] ?? '').toString();
-    out.add(RawPlace(rawName.isNotEmpty ? rawName : cat.label, LatLng(lat, lon)));
+    out.add(RawPlace(rawName.isNotEmpty ? rawName : cat.label, LatLng(lat, lon), Map<String, dynamic>.from(tags)));
   }
   return out;
 }
 
 const Map<String, List<String>> kNominatimTerms = {
   'fuel': ['fuel'],
+  'charging': ['charging station'],
+  'repair': ['car repair', 'tyre shop'],
+  'carwash': ['car wash'],
   'food': ['restaurant', 'cafe'],
   'hotel': ['hotel'],
   'parking': ['parking'],
@@ -480,6 +486,29 @@ class RoadReport {
       createdMs: ts.toInt(),
     );
   }
+}
+
+String _fuelDetails(Map<String, dynamic> tags) {
+  const names = <String, String>{
+    'fuel:octane_80': 'بنزين أوكتان 80', 'fuel:octane_90': 'بنزين أوكتان 90',
+    'fuel:octane_91': 'بنزين أوكتان 91', 'fuel:octane_92': 'بنزين أوكتان 92',
+    'fuel:octane_95': 'بنزين أوكتان 95', 'fuel:octane_98': 'بنزين أوكتان 98',
+    'fuel:diesel': 'ديزل / زيت الغاز', 'fuel:kerosene': 'نفط أبيض / كاز',
+    'fuel:lpg': 'غاز سيارات LPG', 'fuel:cng': 'غاز CNG',
+  };
+  final available = names.entries.where((e) => tags[e.key]?.toString() == 'yes').map((e) => e.value).toList();
+  if (available.isEmpty) return 'أنواع الوقود والأسعار والتوفر غير محددة في بيانات المحطة؛ يرجى التأكد قبل التوجه.';
+  return 'أنواع الوقود المسجلة: ${available.join('، ')}. الأسعار والتوفر الحالي غير مؤكدين.';
+}
+
+String _chargingDetails(Map<String, dynamic> tags) {
+  final sockets = tags.entries.where((e) => e.key.startsWith('socket:') && e.value?.toString() == 'yes').map((e) => e.key.replaceFirst('socket:', '').toUpperCase()).toList();
+  final outputs = tags.entries.where((e) => e.key.startsWith('socket:') && e.key.endsWith(':output')).map((e) => e.value.toString()).toList();
+  if (sockets.isEmpty && outputs.isEmpty) return 'نوع القابس وقدرة الشحن والتوفر الحالي غير محددة في البيانات.';
+  final parts = <String>[];
+  if (sockets.isNotEmpty) parts.add('المقابس: ${sockets.join('، ')}');
+  if (outputs.isNotEmpty) parts.add('قدرة الشحن المسجلة: ${outputs.join('، ')}');
+  return '${parts.join(' • ')}. تحقق من توافق سيارتك قبل الذهاب.';
 }
 
 class _StopItem {
@@ -2104,7 +2133,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         b.east,
       );
       final list = raw
-          .map((r) => Poi(name: r.name, point: r.point, key: key))
+          .map((r) => Poi(name: r.name, point: r.point, key: key, tags: r.tags))
           .toList();
       if (!mounted) return;
       setState(() => _pois = list);
@@ -2147,6 +2176,11 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                 Padding(
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(cat.label),
+                ),
+              if (p.key == 'fuel' || p.key == 'charging')
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(p.key == 'fuel' ? _fuelDetails(p.tags) : _chargingDetails(p.tags)),
                 ),
               const SizedBox(height: 12),
               SizedBox(
