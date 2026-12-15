@@ -1332,20 +1332,18 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     } catch (_) {}
     if (!mounted) return;
     setState(() => _trafficSharingEnabled = selected);
-    if (selected && _navigating) {
-      _startTrafficRefresh();
-    } else if (!selected) {
-      _trafficRefreshTimer?.cancel();
-      setState(() => _liveTraffic = []);
+    if (!selected) {
+      _lastTrafficSubmission = null;
     }
+    if (_navigating) _startTrafficRefresh();
     _msg(selected
-        ? 'تم تفعيل المساهمة المجهولة أثناء الملاحة.'
-        : 'تم إيقاف مشاركة بيانات حركة المرور.');
+        ? 'تم تفعيل المساهمة المجهولة أثناء الملاحة. ستظهر لك بيانات المرور المتاحة أيضاً.'
+        : 'تم إيقاف إرسال بيانات هذا الهاتف. ستبقى مشاهدة بيانات المرور المتاحة مفعّلة.');
   }
 
   void _startTrafficRefresh() {
     _trafficRefreshTimer?.cancel();
-    if (!_trafficSharingEnabled || !_navigating) return;
+    if (!_navigating) return;
     _refreshLiveTraffic();
     _trafficRefreshTimer = Timer.periodic(
       const Duration(seconds: 30),
@@ -1354,7 +1352,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshLiveTraffic() async {
-    if (!_trafficSharingEnabled || !_navigating) return;
+    if (!_navigating) return;
     try {
       final bounds = _controller.camera.visibleBounds;
       final traffic = await _trafficService.fetchLiveTraffic(
@@ -1363,7 +1361,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         north: bounds.north,
         east: bounds.east,
       );
-      if (mounted && _trafficSharingEnabled && _navigating) {
+      if (mounted && _navigating) {
         setState(() => _liveTraffic = traffic);
       }
     } catch (_) {}
@@ -2657,12 +2655,13 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       _controller.move(_myLocation!, 17);
     }
 
+    // عرض بيانات المرور المتاحة لكل السائقين؛ إرسال بيانات هذا الهاتف
+    // يبقى اختيارياً ولا يتطلبه مجرد مشاهدة الازدحام.
+    _startTrafficRefresh();
     if (_trafficSharingEnabled) {
       final ready = await _trafficService.ensureAnonymousSession();
       if (!ready) {
-        _msg('تعذّر الاتصال بخدمة المرور المشتركة. ستستمر الملاحة دون مساهمة هذا الهاتف.');
-      } else {
-        _startTrafficRefresh();
+        _msg('تعذّر تفعيل المساهمة من هذا الهاتف. ستستمر الملاحة ومشاهدة بيانات المرور المتاحة.');
       }
     }
 
