@@ -3123,6 +3123,17 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       }
 
       if (!mounted) return;
+
+      // Present alternatives in a predictable order: shortest estimated
+      // duration first, then shortest distance when durations are equal.
+      // Keep the complete RouteOption objects intact so geometry, steps,
+      // speed limits, and congestion metadata stay paired.
+      options.sort((a, b) {
+        final byDuration = a.duration.compareTo(b.duration);
+        if (byDuration != 0) return byDuration;
+        return a.distance.compareTo(b.distance);
+      });
+
       setState(() {
         _options = options;
         _selected = 0;
