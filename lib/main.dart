@@ -957,6 +957,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   List<int?> _limits = [];
   List<String> _congestion = [];
   int? _speedLimit;
+  DateTime? _lastSpeedAlertAt;
   List<String> _routeAreas = [];
   int _areasToken = 0;
   String? _currentArea;
@@ -2932,6 +2933,17 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     _speedLimit = _limits[seg];
   }
 
+  void _checkSpeedLimitWarning() {
+    final speed = _speedKmh;
+    final limit = _speedLimit;
+    if (speed == null || limit == null || speed <= limit + 5) return;
+    final now = DateTime.now();
+    final last = _lastSpeedAlertAt;
+    if (last != null && now.difference(last).inSeconds < 45) return;
+    _lastSpeedAlertAt = now;
+    _speak('تنبيه، سرعتك ${speed.round()} كيلومتر في الساعة، والحد المعلن لهذا الطريق ${limit} كيلومتر في الساعة.');
+  }
+
   List<Polyline> _congestionPolylines() {
     final c = _congestion;
     final pts = _routePoints;
@@ -3134,6 +3146,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         _checkOffRoute(here, position.accuracy);
         _checkStopReached(here);
         _updateSpeedLimit(here);
+        _checkSpeedLimitWarning();
         _checkReportWarnings(here);
         _maybeUpdateArea(here);
         final h = position.heading;
