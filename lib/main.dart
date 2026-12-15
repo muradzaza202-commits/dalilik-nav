@@ -242,7 +242,7 @@ const List<PoiCategory> kPoiCategories = [
   PoiCategory('fuel', 'وقود', Icons.local_gas_station, Color(0xFFE65100),
       ['["amenity"="fuel"]']),
   PoiCategory('charging', 'شحن كهربائي', Icons.ev_station, Color(0xFF00897B), ['["amenity"="charging_station"]']),
-  PoiCategory('repair', 'صيانة وإطارات', Icons.car_repair, Color(0xFF6D4C41), ['["shop"~"^(car_repair|tyres|car_parts)\\$"]']),
+  PoiCategory('repair', 'صيانة وإطارات', Icons.car_repair, Color(0xFF6D4C41), ['["shop"~"^(car_repair|tyres|car_parts)\$"]']),
   PoiCategory('carwash', 'غسيل سيارات', Icons.local_car_wash, Color(0xFF0277BD), ['["amenity"="car_wash"]']),
   PoiCategory('food', 'مطاعم', Icons.restaurant, Color(0xFFC62828),
       ['["amenity"~"^(restaurant|fast_food|cafe)\$"]']),
