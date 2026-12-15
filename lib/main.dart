@@ -2632,7 +2632,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
 
     await _positionSub?.cancel();
     _positionSub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
+      locationSettings: LocationSettings(
         accuracy: LocationAccuracy.bestForNavigation,
         distanceFilter: _trafficSharingEnabled ? 0 : 5,
       ),
