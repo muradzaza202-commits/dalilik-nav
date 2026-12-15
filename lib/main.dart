@@ -1189,6 +1189,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
 
   void _resetRoute() {
     _trafficRefreshTimer?.cancel();
+    _liveTraffic = [];
     _routePoints = [];
     _distanceMeters = null;
     _durationSeconds = null;
