@@ -1352,7 +1352,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshLiveTraffic() async {
-    if (!_navigating) return;
+    if (!_navigating && _routePoints.length < 2) return;
     try {
       final bounds = _controller.camera.visibleBounds;
       final traffic = await _trafficService.fetchLiveTraffic(
@@ -1361,7 +1361,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         north: bounds.north,
         east: bounds.east,
       );
-      if (mounted && _navigating) {
+      if (mounted && (_navigating || _routePoints.length > 1)) {
         setState(() => _liveTraffic = traffic);
       }
     } catch (_) {}
@@ -2603,6 +2603,9 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
             padding: const EdgeInsets.fromLTRB(40, 200, 40, 120),
           ),
         );
+        // اجلب بيانات السائقين المتاحة حول المسار حتى قبل بدء الملاحة،
+        // لتظهر مؤشرات السرعة الفعلية على معاينة الطريق.
+        _refreshLiveTraffic();
       }
     } catch (_) {
       _msg('تعذّر حساب المسار. تأكد من الاتصال بالإنترنت وحاول مرة أخرى.');
