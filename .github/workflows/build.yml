@@ -2,7 +2,7 @@ name: Build Dalilik APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, development/iraq-navigation]
   workflow_dispatch:
 
 jobs:
