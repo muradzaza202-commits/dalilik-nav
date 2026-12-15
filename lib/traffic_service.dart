@@ -134,8 +134,21 @@ class CrowdsourcedTrafficService {
     return result == true;
   }
 
-  Future<List<TrafficObservation>> fetchLiveTraffic() async {
-    final result = await _client.rpc('get_live_traffic');
+  Future<List<TrafficObservation>> fetchLiveTraffic({
+    required double south,
+    required double west,
+    required double north,
+    required double east,
+  }) async {
+    final result = await _client.rpc(
+      'get_live_traffic',
+      params: {
+        'p_south': south,
+        'p_west': west,
+        'p_north': north,
+        'p_east': east,
+      },
+    );
     if (result is! List) return [];
     final items = <TrafficObservation>[];
     for (final row in result) {
