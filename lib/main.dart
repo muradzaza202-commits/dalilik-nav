@@ -958,7 +958,16 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _loadHistory();
     _loadReports();
-    _restoreState();
+    _initializeApp();
+  }
+
+  Future<void> _initializeApp() async {
+    await _restoreState();
+    if (!mounted) return;
+    // إذا لم توجد وجهة محفوظة، ابدأ من موقع المستخدم بدلاً من الرياض.
+    if (_destination == null && !_navigating) {
+      await _locateMe();
+    }
   }
 
   @override
