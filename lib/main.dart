@@ -931,11 +931,23 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   static const String _kCamLat = 'dalilik_cam_lat';
   static const String _kCamLon = 'dalilik_cam_lon';
   static const String _kCamZoom = 'dalilik_cam_zoom';
+  static const String _kParkLat = 'dalilik_park_lat';
+  static const String _kParkLon = 'dalilik_park_lon';
+  static const String _kParkSavedAt = 'dalilik_park_saved_at';
+  static const String _kParkAccuracy = 'dalilik_park_accuracy';
   static const int _stateMaxAgeMs = 2 * 60 * 60 * 1000;
   List<PlaceResult> _history = [];
 
   LatLng? _myLocation;
   bool _locating = false;
+  LatLng? _parkedCar;
+  DateTime? _parkedCarSavedAt;
+  double? _parkedCarAccuracy;
+  List<LatLng> _parkedCarRoutePoints = [];
+  double? _parkedCarRouteDistance;
+  double? _parkedCarRouteDuration;
+  bool _parkingSaving = false;
+  bool _parkingRouteLoading = false;
 
   bool _searching = false;
   List<PlaceResult> _stops = [];
@@ -1005,6 +1017,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _loadHistory();
     _loadReports();
+    _loadParkedCar();
     _loadTrafficPreference();
     _initializeApp();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1300,6 +1313,301 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         }
       }
     } catch (_) {}
+  }
+
+
+  Future<void> _loadParkedCar() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lat = prefs.getDouble(_kParkLat);
+      final lon = prefs.getDouble(_kParkLon);
+      final savedAt = prefs.getInt(_kParkSavedAt);
+      final accuracy = prefs.getDouble(_kParkAccuracy);
+      if (lat == null || lon == null || savedAt == null ||
+          lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _parkedCar = LatLng(lat, lon);
+        _parkedCarSavedAt = DateTime.fromMillisecondsSinceEpoch(savedAt);
+        _parkedCarAccuracy = accuracy;
+      });
+    } catch (_) {
+      // A damaged parking preference must not prevent map startup.
+    }
+  }
+
+  Future<bool> _confirmParkingAction(String title, String message) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('تأكيد'),
+          ),
+        ],
+      ),
+    );
+    return result == true;
+  }
+
+  Future<void> _saveCarLocation() async {
+    if (_parkingSaving) return;
+    if (_parkedCar != null) {
+      final confirmed = await _confirmParkingAction(
+        'تحديث مكان السيارة؟',
+        'سيُستبدل الموقع المحفوظ حالياً بموقعك الحالي. هل تريد المتابعة؟',
+      );
+      if (!confirmed) return;
+    }
+    if (!mounted) return;
+    setState(() => _parkingSaving = true);
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) {
+        _msg('فعّل GPS أولاً حتى نحفظ مكان السيارة بدقة.');
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        _msg('نحتاج إذن الموقع لحفظ مكان السيارة.', settings: true);
+        return;
+      }
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.best,
+          timeLimit: Duration(seconds: 20),
+        ),
+      );
+      if (!mounted) return;
+      if (position.accuracy > 30) {
+        final keep = await _confirmParkingAction(
+          'دقة GPS ضعيفة (${position.accuracy.round()} متر)',
+          'قد لا يظهر مكان السيارة في موضعه الصحيح. هل تريد حفظ الموقع رغم ضعف الدقة؟',
+        );
+        if (!keep) return;
+      }
+      final savedAt = DateTime.now();
+      final point = LatLng(position.latitude, position.longitude);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_kParkLat, point.latitude);
+      await prefs.setDouble(_kParkLon, point.longitude);
+      await prefs.setInt(_kParkSavedAt, savedAt.millisecondsSinceEpoch);
+      await prefs.setDouble(_kParkAccuracy, position.accuracy);
+      if (!mounted) return;
+      setState(() {
+        _myLocation = point;
+        _parkedCar = point;
+        _parkedCarSavedAt = savedAt;
+        _parkedCarAccuracy = position.accuracy;
+        _parkedCarRoutePoints = [];
+        _parkedCarRouteDistance = null;
+        _parkedCarRouteDuration = null;
+      });
+      _controller.move(point, 17);
+      _msg('تم حفظ مكان سيارتك بدقة تقارب ${position.accuracy.round()} متر.');
+    } catch (_) {
+      _msg('تعذّر حفظ مكان السيارة. تحقق من GPS وخدمات الموقع.');
+    } finally {
+      if (mounted) setState(() => _parkingSaving = false);
+    }
+  }
+
+  Future<void> _returnToCar() async {
+    final parked = _parkedCar;
+    if (parked == null || _parkingRouteLoading) {
+      if (parked == null) _msg('لم تحفظ مكان سيارتك بعد.');
+      return;
+    }
+    setState(() => _parkingRouteLoading = true);
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) {
+        _msg('فعّل GPS لتحديد موقعك الحالي والعودة إلى السيارة.');
+        return;
+      }
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 20),
+        ),
+      );
+      final here = LatLng(position.latitude, position.longitude);
+      if (position.accuracy > 50) {
+        _msg('دقة موقعك الحالي ضعيفة (${position.accuracy.round()} متر). تحرك إلى مكان مفتوح ثم حاول مجدداً.');
+        return;
+      }
+      final useCar = _navigating || ((_speedKmh ?? 0) > 8);
+      final prefix = useCar ? '/routed-car/route/v1/driving/' : '/routed-foot/route/v1/driving/';
+      final coordinates = '${here.longitude},${here.latitude};${parked.longitude},${parked.latitude}';
+      final uri = Uri.https(
+        'routing.openstreetmap.de',
+        '$prefix$coordinates',
+        {'overview': 'full', 'geometries': 'geojson', 'steps': 'false'},
+      );
+      final response = await http.get(
+        uri,
+        headers: {'User-Agent': 'Dalilik/0.3 (saved-car-location)'},
+      ).timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        _msg('خدمة مسار العودة غير متاحة حالياً. حاول بعد قليل.');
+        return;
+      }
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      if (data is! Map<String, dynamic> || data['code'] != 'Ok') {
+        _msg('لم نجد مساراً صالحاً إلى مكان السيارة المحفوظ.');
+        return;
+      }
+      final routes = data['routes'];
+      if (routes is! List || routes.isEmpty ||
+          routes.first is! Map<String, dynamic>) {
+        _msg('لم نجد مساراً صالحاً إلى مكان السيارة المحفوظ.');
+        return;
+      }
+      final route = routes.first as Map<String, dynamic>;
+      final geometry = route['geometry'];
+      if (geometry is! Map<String, dynamic> ||
+          geometry['coordinates'] is! List) {
+        _msg('وصل رد غير مكتمل من خدمة الملاحة.');
+        return;
+      }
+      final points = (geometry['coordinates'] as List)
+          .whereType<List>()
+          .where((p) => p.length >= 2 && p[0] is num && p[1] is num)
+          .map((p) => LatLng((p[1] as num).toDouble(), (p[0] as num).toDouble()))
+          .toList();
+      if (points.length < 2) {
+        _msg('مسار العودة غير مكتمل.');
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _myLocation = here;
+        _parkedCarRoutePoints = points;
+        _parkedCarRouteDistance = (route['distance'] as num?)?.toDouble();
+        _parkedCarRouteDuration = (route['duration'] as num?)?.toDouble();
+      });
+      _controller.fitCamera(
+        CameraFit.bounds(
+          bounds: LatLngBounds.fromPoints(points),
+          padding: const EdgeInsets.fromLTRB(56, 100, 56, 120),
+        ),
+      );
+      final mode = useCar ? 'بالسيارة' : 'مشياً';
+      final distance = _parkedCarRouteDistance;
+      final duration = _parkedCarRouteDuration;
+      _msg('تم تحديد طريق العودة $mode'
+          '${distance == null ? '' : ' • ${_formatDistance(distance)}'}'
+          '${duration == null ? '' : ' • ${_formatDuration(duration)}'}');
+    } catch (_) {
+      _msg('تعذّر حساب طريق العودة. تحقق من الإنترنت وحاول مجدداً.');
+    } finally {
+      if (mounted) setState(() => _parkingRouteLoading = false);
+    }
+  }
+
+  Future<void> _deleteParkedCar() async {
+    if (_parkedCar == null) return;
+    final confirmed = await _confirmParkingAction(
+      'حذف مكان السيارة؟',
+      'سيُحذف الموقع المحفوظ ومسار العودة من هذا الهاتف.',
+    );
+    if (!confirmed) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_kParkLat);
+    await prefs.remove(_kParkLon);
+    await prefs.remove(_kParkSavedAt);
+    await prefs.remove(_kParkAccuracy);
+    if (!mounted) return;
+    setState(() {
+      _parkedCar = null;
+      _parkedCarSavedAt = null;
+      _parkedCarAccuracy = null;
+      _parkedCarRoutePoints = [];
+      _parkedCarRouteDistance = null;
+      _parkedCarRouteDuration = null;
+    });
+    _msg('تم حذف مكان السيارة المحفوظ.');
+  }
+
+  void _showParkedCarDetails() {
+    final savedAt = _parkedCarSavedAt;
+    final accuracy = _parkedCarAccuracy;
+    final timeText = savedAt == null
+        ? 'وقت الحفظ غير متوفر'
+        : savedAt.toLocal().toString().substring(0, 16);
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.directions_car, color: Colors.teal),
+                title: Text('مكان سيارتك المحفوظ'),
+              ),
+              Text('وقت الحفظ: $timeText'),
+              Text(accuracy == null
+                  ? 'دقة GPS: غير معروفة'
+                  : 'دقة GPS عند الحفظ: ${accuracy.round()} متر'),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _returnToCar();
+                },
+                icon: const Icon(Icons.directions_walk),
+                label: const Text('العودة إلى سيارتي'),
+              ),
+              OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _saveCarLocation();
+                },
+                icon: const Icon(Icons.refresh),
+                label: const Text('تحديث مكان السيارة'),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _deleteParkedCar();
+                },
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('حذف الموقع المحفوظ'),
+              ),
+              if (_parkedCarRoutePoints.isNotEmpty)
+                TextButton(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    setState(() {
+                      _parkedCarRoutePoints = [];
+                      _parkedCarRouteDistance = null;
+                      _parkedCarRouteDuration = null;
+                    });
+                  },
+                  child: const Text('إخفاء مسار العودة'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _openTrafficSettings() async {
@@ -3240,6 +3548,12 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         title: const Text('دليلك'),
         centerTitle: true,
         actions: [
+          if (_parkedCar != null)
+            IconButton(
+              icon: const Icon(Icons.directions_car),
+              tooltip: 'إدارة مكان سيارتي المحفوظ',
+              onPressed: _showParkedCarDetails,
+            ),
           IconButton(
             icon: Icon(
               Icons.traffic,
@@ -3272,6 +3586,18 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                 urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.dalilik.dalilik',
               ),
+              if (_parkedCarRoutePoints.length > 1)
+                PolylineLayer(
+                  polylines: [
+                    Polyline(
+                      points: _parkedCarRoutePoints,
+                      strokeWidth: 6,
+                      color: const Color(0xFF7B1FA2),
+                      borderStrokeWidth: 2,
+                      borderColor: Colors.white,
+                    ),
+                  ],
+                ),
               if (_routePoints.length > 1)
                 PolylineLayer(
                   polylines: [
@@ -3309,6 +3635,36 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                           border: Border.all(color: Colors.white, width: 3),
                           boxShadow: const [
                             BoxShadow(blurRadius: 6, color: Colors.black38),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              if (_parkedCar != null)
+                MarkerLayer(
+                  rotate: true,
+                  markers: [
+                    Marker(
+                      point: _parkedCar!,
+                      width: 54,
+                      height: 58,
+                      child: GestureDetector(
+                        onTap: _showParkedCarDetails,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF00695C),
+                                shape: BoxShape.circle,
+                                border: Border.all(color: Colors.white, width: 2),
+                                boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black38)],
+                              ),
+                              child: const Icon(Icons.directions_car, color: Colors.white, size: 20),
+                            ),
+                            const Text('سيارتي', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
                           ],
                         ),
                       ),
@@ -3456,6 +3812,26 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                 ],
               ),
             ],
+          ),
+          Positioned(
+            left: 72,
+            right: 72,
+            bottom: 12,
+            child: FilledButton.icon(
+              onPressed: _parkingSaving || _parkingRouteLoading
+                  ? null
+                  : (_parkedCar == null ? _saveCarLocation : _returnToCar),
+              icon: (_parkingSaving || _parkingRouteLoading)
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : Icon(_parkedCar == null ? Icons.local_parking : Icons.directions_car),
+              label: Text(_parkingSaving
+                  ? 'جارٍ حفظ الموقع...'
+                  : _parkingRouteLoading
+                      ? 'جارٍ حساب طريق العودة...'
+                      : _parkedCar == null
+                          ? 'احفظ مكان سيارتي'
+                          : 'العودة إلى سيارتي'),
+            ),
           ),
           Positioned(
             left: 16,
