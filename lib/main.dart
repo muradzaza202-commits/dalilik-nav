@@ -981,6 +981,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   final CrowdsourcedTrafficService _trafficService = CrowdsourcedTrafficService();
   bool _trafficSharingEnabled = false;
   bool _trafficSubmitting = false;
+  bool _sharingStreamStarting = false;
   DateTime? _lastTrafficSubmission;
   Timer? _trafficRefreshTimer;
   bool _trafficFetchInFlight = false;
@@ -1416,53 +1417,88 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _startSharingPositionStream() async {
-    if (!_trafficSharingEnabled || _navigating ||
-        _sharingPositionSub != null || !_appInForeground || !mounted) {
+    if (!_trafficSharingEnabled ||
+        _navigating ||
+        _sharingPositionSub != null ||
+        _sharingStreamStarting ||
+        !_appInForeground ||
+        !mounted) {
       return;
     }
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      _msg('مشاركة المرور مفعّلة، لكن GPS مغلق. فعّله لبدء المساهمة.');
-      return;
-    }
-    var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
-    if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
-      _msg('اسمح بالوصول إلى الموقع أثناء استخدام التطبيق للمساهمة في بيانات المرور.');
-      return;
-    }
-    final ready = await _trafficService.ensureAnonymousSession();
-    if (!ready || !mounted || !_trafficSharingEnabled || _navigating) return;
-    if (_myLocation == null) await _locateMe();
-    if (!mounted || !_trafficSharingEnabled || _navigating) return;
-    _sharingPositionSub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 0,
-      ),
-    ).listen((position) {
-      if (!mounted || !_trafficSharingEnabled || _navigating) return;
-      final heading = position.heading;
-      if (position.speed >= 1.5 && heading.isFinite &&
-          heading >= 0 && heading <= 360) {
-        if (!_hasHeading) {
-          _heading = heading;
-          _hasHeading = true;
-        } else {
-          final diff = ((heading - _heading + 540) % 360) - 180;
-          _heading = (_heading + diff * 0.4 + 360) % 360;
+
+    // Multiple lifecycle/preference callbacks can arrive while permissions or
+    // anonymous-session setup are awaiting. Only allow one startup at a time.
+    _sharingStreamStarting = true;
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        if (mounted && _appInForeground && _trafficSharingEnabled) {
+          _msg('مشاركة المرور مفعّلة، لكن GPS مغلق. فعّله لبدء المساهمة.');
         }
+        return;
       }
-      if (position.accuracy <= 25) _submitTrafficPosition(position);
-    }, onError: (_) {
-      _sharingPositionSub?.cancel();
-      _sharingPositionSub = null;
-      if (mounted && _trafficSharingEnabled) {
-        _msg('توقفت قراءة GPS؛ ما زالت مشاهدة المرور متاحة.');
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
       }
-    });
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (mounted && _appInForeground && _trafficSharingEnabled) {
+          _msg('اسمح بالوصول إلى الموقع أثناء استخدام التطبيق للمساهمة في بيانات المرور.');
+        }
+        return;
+      }
+
+      if (!mounted ||
+          !_appInForeground ||
+          !_trafficSharingEnabled ||
+          _navigating) {
+        return;
+      }
+
+      final ready = await _trafficService.ensureAnonymousSession();
+      if (!ready ||
+          !mounted ||
+          !_appInForeground ||
+          !_trafficSharingEnabled ||
+          _navigating) {
+        return;
+      }
+
+      // The position stream itself supplies the first fix. Avoid starting a
+      // second one-shot location request while this stream is being created.
+      _sharingPositionSub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 0,
+        ),
+      ).listen((position) {
+        if (!mounted || !_trafficSharingEnabled || _navigating) return;
+        final heading = position.heading;
+        if (position.speed >= 1.5 &&
+            heading.isFinite &&
+            heading >= 0 &&
+            heading <= 360) {
+          if (!_hasHeading) {
+            _heading = heading;
+            _hasHeading = true;
+          } else {
+            final diff = ((heading - _heading + 540) % 360) - 180;
+            _heading = (_heading + diff * 0.4 + 360) % 360;
+          }
+        }
+        if (position.accuracy <= 25) _submitTrafficPosition(position);
+      }, onError: (_) {
+        final subscription = _sharingPositionSub;
+        _sharingPositionSub = null;
+        subscription?.cancel();
+        if (mounted && _trafficSharingEnabled) {
+          _msg('توقفت قراءة GPS؛ ما زالت مشاهدة المرور متاحة.');
+        }
+      });
+    } finally {
+      _sharingStreamStarting = false;
+    }
   }
 
   Future<void> _submitTrafficPosition(Position position) async {
