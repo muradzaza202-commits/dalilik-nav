@@ -1432,6 +1432,11 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       if (parked == null) _msg('لم تحفظ مكان سيارتك بعد.');
       return;
     }
+    final consent = await _confirmParkingAction(
+      'حساب طريق العودة',
+      'سيُرسل موقعك الحالي وموقع السيارة المحفوظ إلى خدمة توجيه خارجية لحساب المسار. هل توافق على المتابعة؟',
+    );
+    if (!consent || !mounted) return;
     setState(() => _parkingRouteLoading = true);
     try {
       final enabled = await Geolocator.isLocationServiceEnabled();
@@ -3823,6 +3828,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
               RichAttributionWidget(
                 attributions: [
                   TextSourceAttribution('© مساهمو OpenStreetMap'),
+                  TextSourceAttribution('مسارات العودة: FOSSGIS routing'),
                 ],
               ),
             ],
