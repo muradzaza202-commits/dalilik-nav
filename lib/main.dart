@@ -1294,8 +1294,12 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       // the exact road lane is congested.
       if (nearestIndex < 0 || nearestMeters > 80) continue;
 
-      final from = option.points[math.max(0, nearestIndex - 1)];
-      final to = option.points[math.min(option.points.length - 1, nearestIndex + 1)];
+      final fromIndex = nearestIndex > 0 ? nearestIndex - 1 : 0;
+      final toIndex = nearestIndex < option.points.length - 1
+          ? nearestIndex + 1
+          : option.points.length - 1;
+      final from = option.points[fromIndex];
+      final to = option.points[toIndex];
       final lat1 = from.latitude * math.pi / 180;
       final lat2 = to.latitude * math.pi / 180;
       final deltaLon = (to.longitude - from.longitude) * math.pi / 180;
