@@ -9,8 +9,15 @@ import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'traffic_service.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Supabase.initialize(
+    url: 'https://glcknlfjoogkkkrtdila.supabase.co',
+    publishableKey: 'sb_publishable_hTX2PsnDVs4UbVoSD-d71A_lxgDWSw_',
+  );
   runApp(const DalilikApp());
 }
 
@@ -941,6 +948,12 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   bool _hasHeading = false;
 
   final FlutterTts _tts = FlutterTts();
+  final CrowdsourcedTrafficService _trafficService = CrowdsourcedTrafficService();
+  bool _trafficSharingEnabled = false;
+  bool _trafficSubmitting = false;
+  DateTime? _lastTrafficSubmission;
+  Timer? _trafficRefreshTimer;
+  List<TrafficObservation> _liveTraffic = [];
   bool _ttsReady = false;
   bool _voiceOn = true;
   int _spokenStep = -1;
@@ -959,6 +972,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _loadHistory();
     _loadReports();
+    _loadTrafficPreference();
     _initializeApp();
   }
 
@@ -983,6 +997,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _positionSub?.cancel();
+    _trafficRefreshTimer?.cancel();
     _tts.stop();
     _searchController.dispose();
     _searchFocus.dispose();
@@ -1219,6 +1234,147 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     if (d <= 150) return 2;
     if (d <= 500) return 1;
     return 0;
+  }
+
+  Future<void> _loadTrafficPreference() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (mounted) {
+        setState(() {
+          _trafficSharingEnabled =
+              prefs.getBool('dalilik_traffic_sharing') ?? false;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openTrafficSettings() async {
+    var enabled = _trafficSharingEnabled;
+    final selected = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('مشاركة بيانات حركة المرور'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'عند تفعيل المشاركة، يرسل دليلك أثناء الملاحة سرعة الهاتف واتجاهه ومقطع الطريق المطابق. لا نخزّن مسار رحلتك الخام، وتُستخدم مساهمات عدة هواتف لإظهار حالة الطريق.',
+              ),
+              const SizedBox(height: 12),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: enabled,
+                onChanged: (value) =>
+                    setDialogState(() => enabled = value),
+                title: const Text('ساهم في كشف الازدحام'),
+                subtitle: const Text('يمكنك إيقاف المشاركة في أي وقت.'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, enabled),
+              child: const Text('حفظ'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (selected == null) return;
+
+    if (selected) {
+      final ready = await _trafficService.ensureAnonymousSession();
+      if (!ready) {
+        _msg(
+          'تعذّر تفعيل المشاركة المجهولة حالياً. ستبقى الملاحة متاحة دون إرسال بيانات المرور.',
+        );
+        return;
+      }
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('dalilik_traffic_sharing', selected);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _trafficSharingEnabled = selected);
+    if (selected && _navigating) {
+      _startTrafficRefresh();
+    } else if (!selected) {
+      _trafficRefreshTimer?.cancel();
+      setState(() => _liveTraffic = []);
+    }
+    _msg(selected
+        ? 'تم تفعيل المساهمة المجهولة أثناء الملاحة.'
+        : 'تم إيقاف مشاركة بيانات حركة المرور.');
+  }
+
+  void _startTrafficRefresh() {
+    _trafficRefreshTimer?.cancel();
+    if (!_trafficSharingEnabled || !_navigating) return;
+    _refreshLiveTraffic();
+    _trafficRefreshTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _refreshLiveTraffic(),
+    );
+  }
+
+  Future<void> _refreshLiveTraffic() async {
+    if (!_trafficSharingEnabled || !_navigating) return;
+    try {
+      final traffic = await _trafficService.fetchLiveTraffic();
+      if (mounted && _trafficSharingEnabled && _navigating) {
+        setState(() => _liveTraffic = traffic);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _submitTrafficPosition(Position position) async {
+    if (!_trafficSharingEnabled ||
+        !_navigating ||
+        _trafficSubmitting ||
+        position.accuracy > 25) {
+      return;
+    }
+    final now = DateTime.now();
+    final last = _lastTrafficSubmission;
+    if (last != null && now.difference(last).inSeconds < 20) return;
+
+    final heading = position.speed >= 1.0 &&
+            position.heading.isFinite &&
+            position.heading >= 0 &&
+            position.heading <= 360
+        ? position.heading
+        : (_hasHeading ? _heading : -1);
+    if (heading < 0) return;
+
+    _lastTrafficSubmission = now;
+    _trafficSubmitting = true;
+    try {
+      await _trafficService.submitPosition(position, heading);
+    } catch (_) {
+      // A failed contribution must never interrupt navigation.
+    } finally {
+      _trafficSubmitting = false;
+    }
+  }
+
+  Color _trafficColor(String flow) {
+    switch (flow) {
+      case 'stopped':
+        return const Color(0xFF8E0000);
+      case 'very_slow':
+        return const Color(0xFFE53935);
+      case 'slow':
+        return const Color(0xFFFFA000);
+      default:
+        return const Color(0xFF2E7D32);
+    }
   }
 
   Future<void> _initTts() async {
@@ -2461,6 +2617,15 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       _controller.move(_myLocation!, 17);
     }
 
+    if (_trafficSharingEnabled) {
+      final ready = await _trafficService.ensureAnonymousSession();
+      if (!ready) {
+        _msg('تعذّر الاتصال بخدمة المرور المشتركة. ستستمر الملاحة دون مساهمة هذا الهاتف.');
+      } else {
+        _startTrafficRefresh();
+      }
+    }
+
     await _initTts();
     if (!mounted || !_navigating) return;
     _announceStart();
@@ -2469,7 +2634,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     _positionSub = Geolocator.getPositionStream(
       locationSettings: const LocationSettings(
         accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 5,
+        distanceFilter: _trafficSharingEnabled ? 0 : 5,
       ),
     ).listen(
       (position) {
@@ -2497,6 +2662,9 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
             _heading = (_heading + diff * 0.4 + 360) % 360;
           }
         }
+        if (_trafficSharingEnabled) {
+          _submitTrafficPosition(position);
+        }
         final zoom = _controller.camera.zoom;
         final z = zoom < 16 ? 17.0 : zoom;
         final scale = 1 << z.round();
@@ -2518,6 +2686,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   void _stopNavigation() {
     _positionSub?.cancel();
     _positionSub = null;
+    _trafficRefreshTimer?.cancel();
     _tts.stop();
     if (!mounted) return;
     setState(() {
@@ -2894,6 +3063,14 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         centerTitle: true,
         actions: [
           IconButton(
+            icon: Icon(
+              Icons.traffic,
+              color: _trafficSharingEnabled ? const Color(0xFF2E7D32) : null,
+            ),
+            tooltip: 'مشاركة بيانات الازدحام',
+            onPressed: _openTrafficSettings,
+          ),
+          IconButton(
             icon: const Icon(Icons.record_voice_over),
             tooltip: 'إعدادات الصوت',
             onPressed: _openVoiceSettings,
@@ -2958,6 +3135,37 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
+                  ],
+                ),
+              if (_liveTraffic.isNotEmpty)
+                MarkerLayer(
+                  rotate: true,
+                  markers: [
+                    for (final traffic in _liveTraffic)
+                      Marker(
+                        point: LatLng(traffic.centerLat, traffic.centerLon),
+                        width: 40,
+                        height: 30,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: _trafficColor(traffic.observedFlow),
+                            borderRadius: BorderRadius.circular(7),
+                            border: Border.all(color: Colors.white, width: 1.5),
+                            boxShadow: const [
+                              BoxShadow(blurRadius: 3, color: Colors.black38),
+                            ],
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            '${traffic.averageSpeedKmh.round()}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               if (_reports.isNotEmpty)
