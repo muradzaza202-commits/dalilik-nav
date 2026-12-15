@@ -3451,11 +3451,21 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     final speed = _speedKmh;
     final step = _steps.isNotEmpty ? _steps[_nextStep] : null;
 
-    var remainingMeters = _distToNext;
+    var remainingMeters = 0.0;
     var remainingSeconds = 0.0;
     for (var i = _nextStep; i < _steps.length; i++) {
-      remainingMeters += _steps[i].distance;
-      remainingSeconds += _steps[i].duration;
+      final current = _steps[i];
+      if (i == _nextStep) {
+        // Replace the full current step with its live remaining distance/time.
+        remainingMeters += _distToNext;
+        final fraction = current.distance <= 0
+            ? 0.0
+            : (_distToNext / current.distance).clamp(0.0, 1.0).toDouble();
+        remainingSeconds += current.duration * fraction;
+      } else {
+        remainingMeters += current.distance;
+        remainingSeconds += current.duration;
+      }
     }
     final limit = _speedLimit;
     final over = speed != null && limit != null && speed > limit + 5;
