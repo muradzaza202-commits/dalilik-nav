@@ -1327,7 +1327,13 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   Future<void> _refreshLiveTraffic() async {
     if (!_trafficSharingEnabled || !_navigating) return;
     try {
-      final traffic = await _trafficService.fetchLiveTraffic();
+      final bounds = _controller.camera.visibleBounds;
+      final traffic = await _trafficService.fetchLiveTraffic(
+        south: bounds.south,
+        west: bounds.west,
+        north: bounds.north,
+        east: bounds.east,
+      );
       if (mounted && _trafficSharingEnabled && _navigating) {
         setState(() => _liveTraffic = traffic);
       }
