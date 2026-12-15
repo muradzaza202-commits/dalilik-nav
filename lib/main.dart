@@ -2479,8 +2479,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
           }
         }
       }
-      final legSteps =
-          ((leg as Map<String, dynamic>)['steps'] as List<dynamic>?) ?? [];
+      final legSteps = (leg['steps'] as List<dynamic>?) ?? [];
       for (final s in legSteps) {
         final step = s as Map<String, dynamic>;
         final maneuver = step['maneuver'] as Map<String, dynamic>;
