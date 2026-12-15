@@ -221,6 +221,29 @@ IconData _maneuverIcon(String type, String? modifier) {
   return Icons.navigation;
 }
 
+Color _maneuverColor(String type, String? modifier) {
+  if (type == 'arrive') return const Color(0xFF2E7D32);
+  if (type == 'roundabout' || type == 'rotary' || type == 'roundabout turn') {
+    return const Color(0xFF8E24AA);
+  }
+  switch (modifier) {
+    case 'right':
+    case 'slight right':
+    case 'sharp right':
+      return const Color(0xFF00897B);
+    case 'left':
+    case 'slight left':
+    case 'sharp left':
+      return const Color(0xFFEF6C00);
+    case 'uturn':
+      return const Color(0xFFC62828);
+    case 'straight':
+      return const Color(0xFF1565C0);
+    default:
+      return const Color(0xFF455A64);
+  }
+}
+
 class PoiCategory {
   final String key;
   final String label;
@@ -3546,8 +3569,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                     if (step != null) ...[
                       Icon(
                         _maneuverIcon(step.type, step.modifier),
-                        size: 26,
-                        color: scheme.primary,
+                        size: 30,
+                        color: _maneuverColor(step.type, step.modifier),
                       ),
                       const SizedBox(width: 6),
                       Expanded(
