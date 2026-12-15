@@ -1188,6 +1188,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   }
 
   void _resetRoute() {
+    _trafficRefreshTimer?.cancel();
     _routePoints = [];
     _distanceMeters = null;
     _durationSeconds = null;
@@ -1343,11 +1344,18 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
 
   void _startTrafficRefresh() {
     _trafficRefreshTimer?.cancel();
-    if (!_navigating) return;
+    // حدّث المرور في معاينة المسار أيضاً، وليس أثناء الملاحة فقط.
+    if (!_navigating && _routePoints.length < 2) return;
     _refreshLiveTraffic();
     _trafficRefreshTimer = Timer.periodic(
       const Duration(seconds: 30),
-      (_) => _refreshLiveTraffic(),
+      (_) {
+        if (_navigating || _routePoints.length > 1) {
+          _refreshLiveTraffic();
+        } else {
+          _trafficRefreshTimer?.cancel();
+        }
+      },
     );
   }
 
@@ -2603,9 +2611,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
             padding: const EdgeInsets.fromLTRB(40, 200, 40, 120),
           ),
         );
-        // اجلب بيانات السائقين المتاحة حول المسار حتى قبل بدء الملاحة،
-        // لتظهر مؤشرات السرعة الفعلية على معاينة الطريق.
-        _refreshLiveTraffic();
+        // حدّث بيانات المرور طوال فترة معاينة المسار أيضاً.
+        _startTrafficRefresh();
       }
     } catch (_) {
       _msg('تعذّر حساب المسار. تأكد من الاتصال بالإنترنت وحاول مرة أخرى.');
@@ -2742,6 +2749,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     });
     _controller.rotate(0);
     _saveState();
+    // أبقِ بيانات المرور محدثة على المسار المعروض بعد إيقاف الملاحة.
+    _startTrafficRefresh();
   }
 
   bool get _showHistory =>
