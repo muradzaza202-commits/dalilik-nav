@@ -1362,7 +1362,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     _lastTrafficSubmission = now;
     _trafficSubmitting = true;
     try {
-      await _trafficService.submitPosition(position, heading);
+      await _trafficService.submitPosition(position, heading.toDouble());
     } catch (_) {
       // A failed contribution must never interrupt navigation.
     } finally {
