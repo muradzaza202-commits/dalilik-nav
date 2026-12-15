@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -1262,10 +1263,58 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     _startTrafficRefresh();
   }
 
+  bool _hasNearbyCrowdObservation(RouteOption option) {
+    if (option.points.length < 2 || _liveTraffic.isEmpty) return false;
+    const distance = Distance();
+    final now = DateTime.now().toUtc();
+
+    for (final observation in _liveTraffic) {
+      final age = now.difference(observation.lastSeenAt.toUtc());
+      if (observation.contributingVehicles < 3 ||
+          age.isNegative ||
+          age > const Duration(seconds: 120)) {
+        continue;
+      }
+
+      final trafficPoint = LatLng(observation.centerLat, observation.centerLon);
+      var nearestIndex = -1;
+      var nearestMeters = double.infinity;
+      for (var i = 0; i < option.points.length; i++) {
+        final meters = distance.as(
+          LengthUnit.Meter,
+          option.points[i],
+          trafficPoint,
+        );
+        if (meters < nearestMeters) {
+          nearestMeters = meters;
+          nearestIndex = i;
+        }
+      }
+      // A nearby observation is advisory only; never treat it as proof that
+      // the exact road lane is congested.
+      if (nearestIndex < 0 || nearestMeters > 80) continue;
+
+      final from = option.points[math.max(0, nearestIndex - 1)];
+      final to = option.points[math.min(option.points.length - 1, nearestIndex + 1)];
+      final lat1 = from.latitude * math.pi / 180;
+      final lat2 = to.latitude * math.pi / 180;
+      final deltaLon = (to.longitude - from.longitude) * math.pi / 180;
+      final y = math.sin(deltaLon) * math.cos(lat2);
+      final x = math.cos(lat1) * math.sin(lat2) -
+          math.sin(lat1) * math.cos(lat2) * math.cos(deltaLon);
+      final bearing = (math.atan2(y, x) * 180 / math.pi + 360) % 360;
+      final routeDirection = ((bearing + 22.5) / 45).floor() % 8;
+      final difference = (routeDirection - observation.directionBin).abs();
+      if (math.min(difference, 8 - difference) <= 1) return true;
+    }
+    return false;
+  }
+
   String _optionLabel(int i, int fastest) {
     final o = _options[i];
     final prefix = i == fastest ? 'الأسرع • ' : '';
-    return '$prefix${_formatDistance(o.distance)} • ${_formatDuration(o.duration)}';
+    final crowdHint = _hasNearbyCrowdObservation(o) ? ' • رصد مرور قريب' : '';
+    return '$prefix${_formatDistance(o.distance)} • ${_formatDuration(o.duration)}$crowdHint';
   }
 
   String _formatDistance(double meters) {
