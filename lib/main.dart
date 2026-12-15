@@ -970,6 +970,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
 
   bool _navigating = false;
   StreamSubscription<Position>? _positionSub;
+  StreamSubscription<Position>? _sharingPositionSub;
   double? _speedKmh;
   int _nextStep = 0;
   double _distToNext = 0;
@@ -982,6 +983,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   bool _trafficSubmitting = false;
   DateTime? _lastTrafficSubmission;
   Timer? _trafficRefreshTimer;
+  bool _trafficFetchInFlight = false;
+  bool _appInForeground = true;
   List<TrafficObservation> _liveTraffic = [];
   bool _ttsReady = false;
   bool _voiceOn = true;
@@ -1003,6 +1006,9 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     _loadReports();
     _loadTrafficPreference();
     _initializeApp();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _startTrafficRefresh();
+    });
   }
 
   Future<void> _initializeApp() async {
@@ -1017,8 +1023,19 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused) {
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _appInForeground = false;
+      _trafficRefreshTimer?.cancel();
+      _sharingPositionSub?.cancel();
+      _sharingPositionSub = null;
       _saveState();
+    } else if (state == AppLifecycleState.resumed) {
+      _appInForeground = true;
+      _startTrafficRefresh();
+      if (_trafficSharingEnabled && !_navigating) {
+        _startSharingPositionStream();
+      }
     }
   }
 
@@ -1026,6 +1043,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _positionSub?.cancel();
+    _sharingPositionSub?.cancel();
     _trafficRefreshTimer?.cancel();
     _tts.stop();
     _searchController.dispose();
@@ -1276,6 +1294,9 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
           _trafficSharingEnabled =
               prefs.getBool('dalilik_traffic_sharing') ?? false;
         });
+        if (_trafficSharingEnabled && !_navigating) {
+          _startSharingPositionStream();
+        }
       }
     } catch (_) {}
   }
@@ -1337,32 +1358,31 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     setState(() => _trafficSharingEnabled = selected);
     if (!selected) {
       _lastTrafficSubmission = null;
+      await _sharingPositionSub?.cancel();
+      _sharingPositionSub = null;
+    } else if (!_navigating) {
+      _startSharingPositionStream();
     }
-    if (_navigating) _startTrafficRefresh();
+    _startTrafficRefresh();
     _msg(selected
-        ? 'تم تفعيل المساهمة المجهولة أثناء الملاحة. ستظهر لك بيانات المرور المتاحة أيضاً.'
+        ? 'تم تفعيل المساهمة المجهولة أثناء تصفح الخريطة والملاحة. يمكنك إيقافها من إعدادات المرور.'
         : 'تم إيقاف إرسال بيانات هذا الهاتف. ستبقى مشاهدة بيانات المرور المتاحة مفعّلة.');
   }
 
   void _startTrafficRefresh() {
     _trafficRefreshTimer?.cancel();
-    // حدّث المرور في معاينة المسار أيضاً، وليس أثناء الملاحة فقط.
-    if (!_navigating && _routePoints.length < 2) return;
+    if (!_appInForeground || !mounted) return;
+    // تعرض الخريطة بيانات المرور في التصفح العادي ومعاينة المسار والملاحة.
     _refreshLiveTraffic();
     _trafficRefreshTimer = Timer.periodic(
       const Duration(seconds: 30),
-      (_) {
-        if (_navigating || _routePoints.length > 1) {
-          _refreshLiveTraffic();
-        } else {
-          _trafficRefreshTimer?.cancel();
-        }
-      },
+      (_) => _refreshLiveTraffic(),
     );
   }
 
   Future<void> _refreshLiveTraffic() async {
-    if (!_navigating && _routePoints.length < 2) return;
+    if (!mounted || !_appInForeground || _trafficFetchInFlight) return;
+    _trafficFetchInFlight = true;
     try {
       final bounds = _controller.camera.visibleBounds;
       final traffic = await _trafficService.fetchLiveTraffic(
@@ -1371,15 +1391,82 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         north: bounds.north,
         east: bounds.east,
       );
-      if (mounted && (_navigating || _routePoints.length > 1)) {
-        setState(() => _liveTraffic = traffic);
+      final now = DateTime.now().toUtc();
+      final fresh = traffic.where((item) {
+        final age = now.difference(item.lastSeenAt.toUtc());
+        return item.contributingVehicles >= 3 &&
+            item.centerLat >= -90 && item.centerLat <= 90 &&
+            item.centerLon >= -180 && item.centerLon <= 180 &&
+            item.averageSpeedKmh >= 0 && item.averageSpeedKmh <= 180 &&
+            !age.isNegative && age <= const Duration(seconds: 120);
+      }).toList();
+      if (mounted) setState(() => _liveTraffic = fresh);
+    } catch (_) {
+      // أخفِ العلامات التي انتهت صلاحيتها حتى عند تعذر الاتصال.
+      if (mounted) {
+        final now = DateTime.now().toUtc();
+        setState(() => _liveTraffic = _liveTraffic.where((item) {
+          final age = now.difference(item.lastSeenAt.toUtc());
+          return !age.isNegative && age <= const Duration(seconds: 120);
+        }).toList());
       }
-    } catch (_) {}
+    } finally {
+      _trafficFetchInFlight = false;
+    }
+  }
+
+  Future<void> _startSharingPositionStream() async {
+    if (!_trafficSharingEnabled || _navigating ||
+        _sharingPositionSub != null || !_appInForeground || !mounted) {
+      return;
+    }
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      _msg('مشاركة المرور مفعّلة، لكن GPS مغلق. فعّله لبدء المساهمة.');
+      return;
+    }
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever) {
+      _msg('اسمح بالوصول إلى الموقع أثناء استخدام التطبيق للمساهمة في بيانات المرور.');
+      return;
+    }
+    final ready = await _trafficService.ensureAnonymousSession();
+    if (!ready || !mounted || !_trafficSharingEnabled || _navigating) return;
+    if (_myLocation == null) await _locateMe();
+    if (!mounted || !_trafficSharingEnabled || _navigating) return;
+    _sharingPositionSub = Geolocator.getPositionStream(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 0,
+      ),
+    ).listen((position) {
+      if (!mounted || !_trafficSharingEnabled || _navigating) return;
+      final heading = position.heading;
+      if (position.speed >= 1.5 && heading.isFinite &&
+          heading >= 0 && heading <= 360) {
+        if (!_hasHeading) {
+          _heading = heading;
+          _hasHeading = true;
+        } else {
+          final diff = ((heading - _heading + 540) % 360) - 180;
+          _heading = (_heading + diff * 0.4 + 360) % 360;
+        }
+      }
+      if (position.accuracy <= 25) _submitTrafficPosition(position);
+    }, onError: (_) {
+      _sharingPositionSub?.cancel();
+      _sharingPositionSub = null;
+      if (mounted && _trafficSharingEnabled) {
+        _msg('توقفت قراءة GPS؛ ما زالت مشاهدة المرور متاحة.');
+      }
+    });
   }
 
   Future<void> _submitTrafficPosition(Position position) async {
     if (!_trafficSharingEnabled ||
-        !_navigating ||
         _trafficSubmitting ||
         position.accuracy > 25) {
       return;
@@ -2666,6 +2753,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     if (_myLocation != null) {
       _controller.move(_myLocation!, 17);
     }
+    await _sharingPositionSub?.cancel();
+    _sharingPositionSub = null;
 
     // عرض بيانات المرور المتاحة لكل السائقين؛ إرسال بيانات هذا الهاتف
     // يبقى اختيارياً ولا يتطلبه مجرد مشاهدة الازدحام.
@@ -2751,8 +2840,9 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     });
     _controller.rotate(0);
     _saveState();
-    // أبقِ بيانات المرور محدثة على المسار المعروض بعد إيقاف الملاحة.
+    // أبقِ بيانات المرور محدثة أثناء التصفح، واستأنف المساهمة إن كانت مفعّلة.
     _startTrafficRefresh();
+    if (_trafficSharingEnabled) _startSharingPositionStream();
   }
 
   bool get _showHistory =>
@@ -3195,30 +3285,67 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
                   rotate: true,
                   markers: [
                     for (final traffic in _liveTraffic)
-                      Marker(
-                        point: LatLng(traffic.centerLat, traffic.centerLon),
-                        width: 40,
-                        height: 30,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: _trafficColor(traffic.observedFlow),
-                            borderRadius: BorderRadius.circular(7),
-                            border: Border.all(color: Colors.white, width: 1.5),
-                            boxShadow: const [
-                              BoxShadow(blurRadius: 3, color: Colors.black38),
-                            ],
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            '${traffic.averageSpeedKmh.round()}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
+                      if (traffic.observedFlow != 'moving')
+                        Marker(
+                          point: LatLng(traffic.centerLat, traffic.centerLon),
+                          width: 92,
+                          height: 48,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: _trafficColor(traffic.observedFlow),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.white, width: 1.5),
+                              boxShadow: const [
+                                BoxShadow(blurRadius: 4, color: Colors.black38),
+                              ],
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      traffic.observedFlow == 'stopped'
+                                          ? Icons.stop_circle
+                                          : Icons.traffic,
+                                      color: Colors.white,
+                                      size: 13,
+                                    ),
+                                    const SizedBox(width: 3),
+                                    Flexible(
+                                      child: Text(
+                                        traffic.observedFlow == 'stopped'
+                                            ? 'توقف جماعي'
+                                            : traffic.observedFlow == 'very_slow'
+                                                ? 'بطء شديد'
+                                                : 'ازدحام',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Text(
+                                  '${traffic.averageSpeedKmh.round()} كم/س • ${traffic.contributingVehicles}+',
+                                  maxLines: 1,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                      ),
                   ],
                 ),
               if (_reports.isNotEmpty)
