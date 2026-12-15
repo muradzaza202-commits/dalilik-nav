@@ -1282,6 +1282,16 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       _selected = i;
       _applyOption(_options[i]);
     });
+    // Reframe the map around the newly selected alternative so the full
+    // route remains visible after switching between routes.
+    if (_routePoints.length > 1) {
+      _controller.fitCamera(
+        CameraFit.bounds(
+          bounds: LatLngBounds.fromPoints(_routePoints),
+          padding: const EdgeInsets.fromLTRB(40, 200, 40, 120),
+        ),
+      );
+    }
     _loadRouteAreas();
     _startTrafficRefresh();
   }
