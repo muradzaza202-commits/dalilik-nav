@@ -880,7 +880,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   final MapController _controller = MapController();
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
-  static const LatLng _start = LatLng(24.7136, 46.6753);
+  // مركز افتراضي لبغداد عند تعذّر الحصول على GPS؛ يُستبدل بموقع المستخدم تلقائياً.
+  static const LatLng _start = LatLng(33.3152, 44.3661);
 
   static const String _historyKey = 'dalilik_search_history';
   static const int _historyMax = 10;
@@ -1849,12 +1850,24 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       _results = [];
     });
     try {
-      final uri = Uri.https('nominatim.openstreetmap.org', '/search', {
+      final params = <String, String>{
         'q': query,
         'format': 'jsonv2',
         'limit': '8',
         'accept-language': 'ar',
-      });
+      };
+      // قرّب النتائج من موقع السائق دون حصر البحث في منطقته فقط.
+      final here = _myLocation;
+      if (here != null) {
+        params['viewbox'] =
+            '${here.longitude - 0.35},${here.latitude + 0.35},${here.longitude + 0.35},${here.latitude - 0.35}';
+        params['bounded'] = '0';
+      }
+      final uri = Uri.https(
+        'nominatim.openstreetmap.org',
+        '/search',
+        params,
+      );
       final response = await http.get(
         uri,
         headers: {'User-Agent': 'Dalilik/0.1 (Flutter navigation app)'},
